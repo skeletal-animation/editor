@@ -76,6 +76,34 @@ describe('median cut', () => {
   });
 });
 
+/** The palette and the first frame's indices of a GIF. */
+function firstFrame(gif: Uint8Array, count: number): { palette: number[][]; indices: number[] } {
+  const tableBytes = 3 << ((gif[10] & 7) + 1);
+  const palette: number[][] = [];
+  for (let i = 0; i < 1 << ((gif[10] & 7) + 1); i++) palette.push([gif[13 + i * 3], gif[14 + i * 3], gif[15 + i * 3]]);
+  let at = 13 + tableBytes;
+  while (gif[at] === 0x21) {
+    at += 2;
+    while (gif[at] !== 0) at += gif[at] + 1;
+    at++;
+  }
+  const min = gif[at + 10];
+  const data: number[] = [];
+  let i = at + 11;
+  while (gif[i] !== 0) {
+    data.push(...gif.subarray(i + 1, i + 1 + gif[i]));
+    i += gif[i] + 1;
+  }
+  return { palette, indices: lzwDecode(Uint8Array.from(data), min, count) };
+}
+
+/** The delay of every frame, in hundredths of a second. */
+function delays(gif: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < gif.length - 6; i++) if (gif[i] === 0x21 && gif[i + 1] === 0xf9) out.push(gif[i + 4] | (gif[i + 5] << 8));
+  return out;
+}
+
 describe('gif', () => {
   const w = 6;
   const h = 4;
@@ -100,31 +128,86 @@ describe('gif', () => {
     const f = new Uint8ClampedArray(w * h * 4);
     for (let p = 0; p < w * h; p++) f.set(p % 2 ? [20, 180, 60, 255] : [0, 0, 0, 0], p * 4);
     const gif = encodeGif([f], { width: w, height: h, delayCs: 3, transparent: true });
-    // walk the stream: header, global table, extensions, then the image
-    const tableBytes = 3 << ((gif[10] & 7) + 1);
-    let at = 13 + tableBytes;
-    while (gif[at] === 0x21) {
-      at += 2;
-      while (gif[at] !== 0) at += gif[at] + 1;
-      at++;
-    }
-    expect(gif[at]).toBe(0x2c);
-    const min = gif[at + 10];
-    const data: number[] = [];
-    let i = at + 11;
-    while (gif[i] !== 0) {
-      data.push(...gif.subarray(i + 1, i + 1 + gif[i]));
-      i += gif[i] + 1;
-    }
-    const px = lzwDecode(Uint8Array.from(data), min, w * h);
-    px.forEach((idx, p) => {
+    const { palette, indices } = firstFrame(gif, w * h);
+    indices.forEach((idx, p) => {
       if (p % 2 === 0)
         expect(idx).toBe(0); // the transparent index
       else {
         expect(idx).toBeGreaterThan(0);
-        const pal = gif.subarray(13 + idx * 3, 13 + idx * 3 + 3); // the global table starts right after the 13-byte header
+        const pal = palette[idx];
         expect(Math.abs(pal[0] - 20) + Math.abs(pal[1] - 180) + Math.abs(pal[2] - 60)).toBeLessThan(12);
       }
     });
+  });
+
+  it('keeps the average frame rate: 30 fps is 3, 4, 3, 3, 4, 3 rather than 3 every time', () => {
+    const frames = Array.from({ length: 6 }, () => frame([200, 30, 30, 255]));
+    const gif = encodeGif(frames, { width: w, height: h, delayCs: 100 / 30 });
+    expect(delays(gif)).toEqual([3, 4, 3, 3, 4, 3]);
+    expect(delays(gif).reduce((a, b) => a + b, 0)).toBe(20); // six frames at 30 fps: 0.2 s
+  });
+
+  it('dithers colours: a gradient keeps its local colour instead of drifting into bands', () => {
+    const gw = 128;
+    const gh = 96;
+    const grad = new Uint8ClampedArray(gw * gh * 4);
+    for (let y = 0; y < gh; y++)
+      for (let x = 0; x < gw; x++) {
+        const p = (y * gw + x) * 4;
+        grad.set([20 + (x / gw) * 200, 30 + (y / gh) * 180, 200 - (x / gw) * 120 + (y / gh) * 40, 255], p);
+      }
+    /** The mean colour error of 8 × 8 blocks, averaged: what the eye sees as a band or a tint. */
+    const blockError = (dither: boolean) => {
+      const gif = encodeGif([grad], { width: gw, height: gh, delayCs: 4, dither });
+      const { palette, indices } = firstFrame(gif, gw * gh);
+      let total = 0;
+      let blocks = 0;
+      for (let by = 0; by < gh; by += 8)
+        for (let bx = 0; bx < gw; bx += 8) {
+          const sum = [0, 0, 0];
+          for (let y = by; y < by + 8; y++)
+            for (let x = bx; x < bx + 8; x++) {
+              const p = (y * gw + x) * 4;
+              const pal = palette[indices[y * gw + x]];
+              sum[0] += pal[0] - grad[p];
+              sum[1] += pal[1] - grad[p + 1];
+              sum[2] += pal[2] - grad[p + 2];
+            }
+          total += (Math.abs(sum[0]) + Math.abs(sum[1]) + Math.abs(sum[2])) / 64 / 3;
+          blocks++;
+        }
+      return total / blocks;
+    };
+    const plain = blockError(false);
+    const dithered = blockError(true);
+    expect(plain).toBeGreaterThan(0.3);
+    expect(dithered).toBeLessThan(plain * 0.5);
+  });
+
+  it('dithers the edge of a transparent picture: a soft alpha ramp becomes a grainy edge, not a straight cut', () => {
+    const gw = 64;
+    const gh = 4;
+    const ramp = new Uint8ClampedArray(gw * gh * 4);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) ramp.set([255, 128, 0, x * 4], (y * gw + x) * 4);
+    const gif = encodeGif([ramp], { width: gw, height: gh, delayCs: 4, transparent: true });
+    const { indices } = firstFrame(gif, gw * gh);
+    let opaque = 0;
+    let opaqueUnder = 0;
+    let clearOver = 0;
+    for (let p = 0; p < gw * gh; p++) {
+      const alpha = (p % gw) * 4;
+      if (indices[p] !== 0) {
+        opaque++;
+        if (alpha < 128) opaqueUnder++;
+      } else if (alpha >= 128) clearOver++;
+    }
+    // the coverage stays what the alpha said (about half of the ramp), but which pixels are on is spread over the edge
+    expect(opaque / (gw * gh)).toBeGreaterThan(0.4);
+    expect(opaque / (gw * gh)).toBeLessThan(0.6);
+    expect(opaqueUnder).toBeGreaterThan(0);
+    expect(clearOver).toBeGreaterThan(0);
+    // and with dithering off it is the plain threshold: exactly the right half
+    const plain = firstFrame(encodeGif([ramp], { width: gw, height: gh, delayCs: 4, transparent: true, dither: false }), gw * gh);
+    expect(plain.indices.filter((v) => v !== 0).length).toBe(gw * gh * 0.5);
   });
 });

@@ -42,7 +42,9 @@ class AssetRegistry {
   async addFile(file: File | Blob, suggestedName?: string): Promise<ImageRef> {
     const base = (suggestedName ?? (file instanceof File ? file.name : 'image')).replace(/\.[^.]+$/, '').trim() || 'image';
     const name = uniqueName(base, this.map.keys());
-    const bitmap = await createImageBitmap(file, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    // Premultiplied: WebGL must average colour and coverage together when it builds mip levels, or the edges of a picture scaled
+    // down in an export pick up the black of its transparent pixels (a dark fringe).
+    const bitmap = await createImageBitmap(file, { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' });
     const asset: ImageAsset = { name, width: bitmap.width, height: bitmap.height, blob: file, bitmap, version: ++assetCounter };
     this.map.set(name, asset);
     this.emit();
@@ -51,7 +53,8 @@ class AssetRegistry {
 
   /** Decodes an image without registering it (project load decodes everything first, then swaps the whole set). */
   async decode(name: string, blob: Blob): Promise<ImageAsset> {
-    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    // Premultiplied, as in addFile: the renderer builds its mip levels from the texels as they are.
+    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' });
     return { name, width: bitmap.width, height: bitmap.height, blob, bitmap, version: ++assetCounter };
   }
 

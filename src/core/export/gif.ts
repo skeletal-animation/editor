@@ -6,12 +6,20 @@
 export interface GifOptions {
   width: number;
   height: number;
-  /** Delay between frames in hundredths of a second (the format cannot go below 2 in most viewers). */
+  /**
+   * Delay between frames in hundredths of a second (the format cannot go below 2 in most viewers). A frame's delay is rounded from
+   * the running time, so a frame rate that does not divide 100 keeps its average (30 fps gives 3, 4, 3, 3, 4, 3).
+   */
   delayCs: number;
   /** 0 = forever, n = n times. */
   loops?: number;
-  /** Pixels with alpha below 128 become transparent. */
+  /** Pixels with alpha below 128 become transparent, spread over the neighbours when `dither` is on. */
   transparent?: boolean;
+  /**
+   * Spread the error of each pixel over its neighbours (Floyd–Steinberg) instead of taking the nearest palette colour as it is:
+   * gradients stop banding and a transparent picture's soft edge becomes grainy rather than a stair-step. On by default.
+   */
+  dither?: boolean;
   /** Called after every frame is encoded (the slow part), with the frames done and the number of frames. */
   onProgress?: (done: number, total: number) => void;
 }
@@ -134,10 +142,94 @@ function blocks(data: Uint8Array): number[] {
   return out;
 }
 
+/**
+ * The palette index of every pixel of a frame. Without `dither` each pixel takes the nearest colour of the palette on its own; with
+ * it the rounding error is spread over the neighbours (Floyd–Steinberg, serpentine), for the colour and for the alpha of a
+ * transparent GIF (the format has only on or off, so the error is what keeps a soft edge from becoming a stair-step).
+ */
+function frameIndices(
+  f: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  transparent: boolean,
+  dither: boolean,
+  nearest: (r: number, g: number, b: number) => number,
+  palette: [number, number, number][],
+): Uint8Array {
+  const idx = new Uint8Array(width * height);
+  if (!dither) {
+    for (let p = 0; p < idx.length; p++) idx[p] = transparent && f[p * 4 + 3] < 128 ? 0 : nearest(f[p * 4], f[p * 4 + 1], f[p * 4 + 2]);
+    return idx;
+  }
+  let curRgb = new Float32Array(width * 3);
+  let nextRgb = new Float32Array(width * 3);
+  let curA = new Float32Array(width);
+  let nextA = new Float32Array(width);
+  const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+  for (let y = 0; y < height; y++) {
+    const dir = y % 2 === 0 ? 1 : -1; // rows alternate direction, so the error does not trail off to one side
+    for (let k = 0; k < width; k++) {
+      const x = dir > 0 ? k : width - 1 - k;
+      const p = y * width + x;
+      let opaque = true;
+      if (transparent) {
+        const a = f[p * 4 + 3] + curA[x];
+        opaque = a >= 128;
+        const ea = a - (opaque ? 255 : 0);
+        if (x + dir >= 0 && x + dir < width) curA[x + dir] += (ea * 7) / 16;
+        if (x - dir >= 0 && x - dir < width) nextA[x - dir] += (ea * 3) / 16;
+        nextA[x] += (ea * 5) / 16;
+        if (x + dir >= 0 && x + dir < width) nextA[x + dir] += ea / 16;
+      }
+      if (!opaque) {
+        idx[p] = 0;
+        continue;
+      }
+      const r = f[p * 4] + curRgb[x * 3];
+      const g = f[p * 4 + 1] + curRgb[x * 3 + 1];
+      const b = f[p * 4 + 2] + curRgb[x * 3 + 2];
+      const index = nearest(clamp(r), clamp(g), clamp(b));
+      idx[p] = index;
+      const pal = palette[index];
+      const er = r - pal[0];
+      const eg = g - pal[1];
+      const eb = b - pal[2];
+      if (x + dir >= 0 && x + dir < width) {
+        curRgb[(x + dir) * 3] += (er * 7) / 16;
+        curRgb[(x + dir) * 3 + 1] += (eg * 7) / 16;
+        curRgb[(x + dir) * 3 + 2] += (eb * 7) / 16;
+      }
+      if (x - dir >= 0 && x - dir < width) {
+        nextRgb[(x - dir) * 3] += (er * 3) / 16;
+        nextRgb[(x - dir) * 3 + 1] += (eg * 3) / 16;
+        nextRgb[(x - dir) * 3 + 2] += (eb * 3) / 16;
+      }
+      nextRgb[x * 3] += (er * 5) / 16;
+      nextRgb[x * 3 + 1] += (eg * 5) / 16;
+      nextRgb[x * 3 + 2] += (eb * 5) / 16;
+      if (x + dir >= 0 && x + dir < width) {
+        nextRgb[(x + dir) * 3] += er / 16;
+        nextRgb[(x + dir) * 3 + 1] += eg / 16;
+        nextRgb[(x + dir) * 3 + 2] += eb / 16;
+      }
+    }
+    const tmpRgb = curRgb;
+    curRgb = nextRgb;
+    nextRgb = tmpRgb;
+    nextRgb.fill(0);
+    const tmpA = curA;
+    curA = nextA;
+    nextA = tmpA;
+    nextA.fill(0);
+  }
+  return idx;
+}
+
 /** Frames are RGBA bytes, `width * height * 4` each. */
 export function encodeGif(frames: Uint8ClampedArray[] | Uint8Array[], opts: GifOptions): Uint8Array {
   const { width, height } = opts;
   const transparent = !!opts.transparent;
+  const dither = opts.dither ?? true;
   // a palette for the whole animation, built from a sample of its opaque pixels
   const sample: number[] = [];
   const step = Math.max(1, Math.floor((frames.length * width * height) / 60000));
@@ -185,9 +277,15 @@ export function encodeGif(frames: Uint8ClampedArray[] | Uint8Array[], opts: GifO
   word(opts.loops ?? 0);
   out.push(0);
   let done = 0;
+  let clock = 0; // the running time of the animation, in 1/100 s
+  let at = 0; // where the frame being written starts
   for (const f of frames) {
+    // the frame ends where the running time says: 30 fps gives 3, 4, 3, 3, 4, 3 instead of 3 every time (33 fps)
+    clock += opts.delayCs;
+    const delay = Math.max(2, Math.round(clock) - at);
+    at += delay;
     out.push(0x21, 0xf9, 4, (transparent ? 2 << 2 : 1 << 2) | (transparent ? 1 : 0)); // dispose to background, transparency flag
-    word(Math.max(2, Math.round(opts.delayCs)));
+    word(delay);
     out.push(0, 0);
     out.push(0x2c);
     word(0);
@@ -195,8 +293,7 @@ export function encodeGif(frames: Uint8ClampedArray[] | Uint8Array[], opts: GifO
     word(width);
     word(height);
     out.push(0);
-    const idx = new Uint8Array(width * height);
-    for (let p = 0; p < idx.length; p++) idx[p] = transparent && f[p * 4 + 3] < 128 ? 0 : nearest(f[p * 4], f[p * 4 + 1], f[p * 4 + 2]);
+    const idx = frameIndices(f, width, height, transparent, dither, nearest, palette);
     const min = Math.max(2, bitsPerPixel);
     out.push(min);
     for (const byte of blocks(lzwEncode(idx, min))) out.push(byte); // not a spread: a frame can be longer than the argument limit

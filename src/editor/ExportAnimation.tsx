@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Film } from 'lucide-react';
+import { AlertTriangle, Film } from 'lucide-react';
 import { useProject } from '@/store/doc';
 import { downloadBlob } from '@/store/project';
 import { CANCELLED, encodeInWorker } from '@/store/encodeInWorker';
@@ -7,7 +7,7 @@ import type { EncodeJob } from '@/store/encodeInWorker';
 import { toast } from '@/store/ui';
 import { Button, ColorSwatch, NumberField, SelectField, Toggle } from './ui/controls';
 import { Segmented } from './ui/Segmented';
-import { animationBox, frameCount, framesToWebm, frameToJpeg, frameToPng, joinBoxes, prepareRender } from './renderAnimation';
+import { animationBox, frameCount, framesToWebm, frameToJpeg, frameToPng, joinBoxes, MAX_SIDE, prepareRender } from './renderAnimation';
 import { framesToMp4 } from './framesToMp4';
 import { frameDelay } from '@/core/export/apng';
 import { sheetBuilder } from '@/core/export/spriteSheet';
@@ -28,6 +28,15 @@ const FORMAT_NOTE: Record<Format, string> = {
 
 const sleep = () => new Promise((r) => setTimeout(r, 0)); // lets the window repaint between frames
 
+/**
+ * The starting size: one exported pixel per screen pixel (200% on a 2× display), so the file is as sharp as the editor's view
+ * rather than as many pixels as the skeleton has units.
+ */
+function defaultScale(): string {
+  const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  return String(Math.min(4, Math.max(1, Math.round(dpr))));
+}
+
 /** The Animation tab of the export window: render an animation to a GIF, a PNG sequence or a WebM video. */
 export function ExportAnimation() {
   const project = useProject();
@@ -35,8 +44,10 @@ export function ExportAnimation() {
   const [animId, setAnimId] = useState(doc.animations[0]?.id ?? '');
   const [format, setFormat] = useState<Format>('gif');
   const [fps, setFps] = useState(String(Math.min(60, Math.max(12, doc.fps))));
-  const [scale, setScale] = useState('1');
+  const [scale, setScale] = useState(defaultScale);
   const [pad, setPad] = useState('8');
+  // GIF: spread the palette (and transparency) error over the neighbours instead of taking each pixel as it is
+  const [dither, setDither] = useState(true);
   // the frames rendered (to = null: up to the end) and the seconds of warm up before them
   const [from, setFrom] = useState(0);
   const [to, setTo] = useState<number | null>(null);
@@ -184,7 +195,7 @@ export function ExportAnimation() {
             {
               kind: 'gif',
               frames,
-              options: { width: prepared.width, height: prepared.height, delayCs: 100 / prepared.fps, transparent: !solid },
+              options: { width: prepared.width, height: prepared.height, delayCs: 100 / prepared.fps, transparent: !solid, dither },
             },
             (f) => setProgress(0.5 + f / 2),
           );
@@ -264,11 +275,13 @@ export function ExportAnimation() {
           options={['12', '15', '24', '30', '60'].map((v) => ({ value: v, label: `${v} fps` }))}
           onChange={setFps}
         />
-        <label>Size</label>
+        <label title="100% = 1 exported pixel per skeleton unit, not per screen pixel: the editor view is larger on a high-density screen">
+          Size
+        </label>
         <SelectField
           name="Size"
           value={scale}
-          options={['0.25', '0.5', '1', '1.5', '2'].map((v) => ({ value: v, label: `${+v * 100}%` }))}
+          options={['0.25', '0.5', '1', '1.5', '2', '3', '4'].map((v) => ({ value: v, label: `${+v * 100}%` }))}
           onChange={setScale}
         />
         <label>Margin</label>
@@ -343,6 +356,15 @@ export function ExportAnimation() {
           {format !== 'webm' && format !== 'mp4' && format !== 'jpeg' && <span className="dim">Transparent</span>}
           {solid && <ColorSwatch value={bg} onChange={setBg} title="Background color" />}
         </div>
+        {format === 'gif' && (
+          <>
+            <label>Dither</label>
+            <div className="hstack">
+              <Toggle on={dither} onChange={setDither} title="Dither colors and soft edges" />
+              <span className="dim">Smoother colors, larger file</span>
+            </div>
+          </>
+        )}
       </div>
       <p className="hint-text">{FORMAT_NOTE[format]}</p>
       <div className="card roomy export-preview">
@@ -356,6 +378,12 @@ export function ExportAnimation() {
               <Film size={15} />
               {`${prepared.width}×${prepared.height} px · ${prepared.count} frames · ${(prepared.count / prepared.fps).toFixed(2)} s`}
             </div>
+            {prepared.scale + 1e-6 < +scale && (
+              <div className="warn">
+                <AlertTriangle size={14} />
+                <span>{`Reduced to ${Math.round(prepared.scale * 100)}% to stay under ${MAX_SIDE} px`}</span>
+              </div>
+            )}
             <input
               type="range"
               min={0}

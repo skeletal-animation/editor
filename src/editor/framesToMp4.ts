@@ -175,7 +175,9 @@ export async function framesToMp4(prepared: Prepared, onProgress: (done: number)
         '-pix_fmt',
         'yuv420p',
         '-crf',
-        '20',
+        '18',
+        '-movflags',
+        '+faststart',
         out,
       ]);
       if (ret !== 0) throw new Error(`ffmpeg failed with code ${ret}`);

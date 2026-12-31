@@ -1956,6 +1956,12 @@ export const ZH: Record<string, string> = {
   Transparent: '透明',
   'Transparent background': '透明背景',
   'Background color': '背景颜色',
+  Dither: '抖动',
+  'Dither colors and soft edges': '抖动颜色与柔和边缘',
+  'Smoother colors, larger file': '颜色更平滑，文件更大',
+  '100% = 1 exported pixel per skeleton unit, not per screen pixel: the editor view is larger on a high-density screen':
+    '100% 表示每个骨架单位导出 1 个像素，而不是每个屏幕像素：在高分屏上编辑器的视图更大',
+  'Reduced to {#}% to stay under {#} px': '已缩小到 {}% 以不超过 {} 像素',
   'Preview frame': '预览帧',
   Render: '渲染',
   Cancel: '取消',

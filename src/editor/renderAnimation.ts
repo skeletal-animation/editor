@@ -8,6 +8,7 @@ import { compileSkeleton, createSkeleton } from '@/core/skeleton';
 import type { Skeleton } from '@/core/skeleton';
 import { GLRenderer } from '@/render/gl';
 import { assets } from '@/store/assets';
+import { settingsStore } from '@/store/settings';
 import { canvasToBlob } from './ui/canvas';
 
 export interface RenderOptions {
@@ -39,6 +40,8 @@ export interface Prepared {
   /** Number of frames: the animation without its last instant (it is the first one again in a loop). */
   count: number;
   fps: number;
+  /** Pixels per unit of the skeleton actually rendered: below the scale asked for when the animation is too big for MAX_SIDE. */
+  scale: number;
   /** The pixel of the picture where the origin of the skeleton is (it may lie outside). */
   origin: [number, number];
   /** The picture of frame `i`; the canvas is reused, so copy what you need before asking for the next one. */
@@ -46,7 +49,7 @@ export interface Prepared {
   dispose(): void;
 }
 
-const MAX_SIDE = 4096;
+export const MAX_SIDE = 4096;
 
 /** The number of frames of an animation at `fps`. */
 export const frameCount = (duration: number, fps: number) => Math.max(1, Math.round(duration * fps));
@@ -99,6 +102,8 @@ export function prepareRender(opts: RenderOptions): Prepared {
   canvas.width = width;
   canvas.height = height;
   const renderer = new GLRenderer(canvas, { alpha: true, preserveDrawingBuffer: true });
+  // the Settings window's choice, as in the viewport: off keeps the pictures' pixels sharp instead of smoothing them
+  renderer.setSmoothing(settingsStore.get().smoothing);
   renderer.source = {
     get: (name) => {
       const a = assets.get(name);
@@ -117,6 +122,7 @@ export function prepareRender(opts: RenderOptions): Prepared {
     height,
     count,
     fps,
+    scale,
     origin: [width / 2 - cam.x * scale, height / 2 + cam.y * scale],
     frame(i) {
       pose(Math.min(count - 1, Math.max(0, i)));
@@ -168,11 +174,23 @@ export async function framesToWebm(prepared: Prepared, onProgress: (done: number
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const stopped = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
   rec.start();
+  // The recorder stamps each frame with the clock, so a frame has to reach the canvas at its own time: it is rendered first
+  // (rendering takes as long as it takes), then put on the canvas when it is due. Sleeping after each capture would add the
+  // rendering time to every frame and stretch the video; the last frame is held for its time too.
+  const start = performance.now();
+  const due = (i: number) => start + (i * 1000) / prepared.fps;
   for (let i = 0; i < prepared.count && !cancelled(); i++) {
-    ctx.putImageData(prepared.frame(i), 0, 0);
+    const image = prepared.frame(i);
+    const wait = due(i) - performance.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (cancelled()) break;
+    ctx.putImageData(image, 0, 0);
     track.requestFrame?.();
     onProgress(i + 1);
-    await new Promise((r) => setTimeout(r, 1000 / prepared.fps));
+  }
+  if (!cancelled()) {
+    const tail = due(prepared.count) - performance.now();
+    if (tail > 0) await new Promise((r) => setTimeout(r, tail));
   }
   rec.stop();
   await stopped;

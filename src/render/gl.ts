@@ -1,6 +1,7 @@
 /**
  * Minimal batched WebGL2 renderer for skeletons: textured triangles with per-vertex tint and Spine blend modes.
- * Straight (non-premultiplied) alpha throughout. Used by the editor viewport and by exported players.
+ * Textures are premultiplied (so mip levels and filtering average them without dragging transparent black into the edges), while
+ * tinting and blending are straight alpha. Used by the editor viewport and by exported players.
  */
 import { clipOutline, fanIndices, planClipping } from '@/core/clip';
 import type { ClipState } from '@/core/clip';
@@ -56,7 +57,10 @@ uniform float uTextured;
 uniform float uFlat;
 out vec4 outColor;
 void main() {
-  vec4 tex = uTextured > 0.5 ? texture(uTex, vUv) : vec4(1.0);
+  // The textures hold premultiplied colour: bring it back to straight alpha for the tint maths below (a fully transparent texel
+  // has no colour of its own).
+  vec4 raw = uTextured > 0.5 ? texture(uTex, vUv) : vec4(1.0);
+  vec4 tex = vec4(raw.a > 0.0 ? raw.rgb / raw.a : vec3(0.0), raw.a);
   // Two-color tinting, as in Spine's straight-alpha shader: the light color multiplies the texture, the dark color fills in
   // where the texture is dark. With a black dark color (no two-color tinting) this is the plain multiply.
   // flat: only the shape of the picture, filled with the colour (ghosts drawn as silhouettes)
@@ -111,6 +115,9 @@ export class GLRenderer {
     });
     if (!gl) throw new Error('WebGL2 is not available in this browser');
     this.gl = gl;
+    // Images (an <img> of a player, a canvas) are premultiplied on upload so that the mip levels and the linear filter average
+    // colour as it is seen; an ImageBitmap brings its own premultiply setting (see assets.ts), which this flag does not change.
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     const vs = compile(gl, gl.VERTEX_SHADER, VS);
     const fs = compile(gl, gl.FRAGMENT_SHADER, FS);
     const prog = gl.createProgram();
@@ -190,7 +197,6 @@ export class GLRenderer {
     const gl = this.gl;
     const tex = hit?.tex ?? gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src.bitmap);
     gl.generateMipmap(gl.TEXTURE_2D);
