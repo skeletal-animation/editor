@@ -141,6 +141,14 @@ function AutoRigDialog() {
     setShapes(rigShapes(all.map((r) => r.slotId)));
     setRows(all);
   };
+  const started = useRef(false);
+  useEffect(() => {
+    if (!source?.picture || started.current) return;
+    started.current = true;
+    void restore(source.picture);
+    // once, when the dialog opens with a picture
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const build = () => {
     autoRig(rows, options);
     closeAutoRig();

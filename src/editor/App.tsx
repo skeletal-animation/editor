@@ -681,7 +681,7 @@ export function App() {
           }
         });
     }
-    initCloud(window.location.search);
+    const stopCloud = initCloud(window.location.search);
     const warn = (e: BeforeUnloadEvent) => {
       if (docStore.dirty) e.preventDefault();
     };
@@ -794,6 +794,7 @@ export function App() {
     return () => {
       stopPlayback();
       stopAutosave?.();
+      stopCloud?.();
       stopLayout();
       void stopSanitize();
       stopSelHistory();

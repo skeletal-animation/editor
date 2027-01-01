@@ -1,6 +1,7 @@
 /** A layered character comes in and gets its skeleton: the dialog offers itself, a wrong guess is corrected, one Undo takes it back. */
 import { deflateSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
+import { writePsdBuffer } from 'ag-psd';
 import type { Page } from '@playwright/test';
 import { createZip, crc32 } from '../src/core/export/zip';
 
@@ -9,9 +10,9 @@ const URLS = { doc: '/src/store/doc.ts' };
 
 type P = [number, number];
 
-/** A PNG of thick lines in one colour, on a clear ground. */
-function png(w: number, h: number, line: P[], radius: number, color: [number, number, number]): Uint8Array {
-  const raw = new Uint8Array((w * 4 + 1) * h);
+/** The pixels of thick lines in one colour, on a clear ground. */
+function raster(w: number, h: number, line: P[], radius: number, color: [number, number, number]) {
+  const data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const solid = line.some((a, i) => {
@@ -20,8 +21,14 @@ function png(w: number, h: number, line: P[], radius: number, color: [number, nu
         const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
         return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t) <= radius;
       });
-      if (solid) raw.set([...color, 255], y * (w * 4 + 1) + 1 + x * 4);
+      if (solid) data.set([...color, 255], (y * w + x) * 4);
     }
+  return data;
+}
+
+function png(w: number, h: number, pixels: Uint8ClampedArray): Uint8Array {
+  const raw = new Uint8Array((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) raw.set(pixels.subarray(y * w * 4, (y + 1) * w * 4), y * (w * 4 + 1) + 1);
   const chunk = (type: string, data: Uint8Array) => {
     const out = new Uint8Array(12 + data.length);
     const view = new DataView(out.buffer);
@@ -44,85 +51,88 @@ function png(w: number, h: number, line: P[], radius: number, color: [number, nu
   ]);
 }
 
+type Painted = [name: string, line: P[], radius: number, color: [number, number, number]];
+
 /** A figure facing us on a 300 × 420 canvas: the lines are in canvas pixels, y down. Back to front. */
+const FIGURE: Painted[] = [
+  [
+    'arm right',
+    [
+      [190, 130],
+      [245, 190],
+      [245, 265],
+    ],
+    15,
+    [200, 90, 40],
+  ],
+  [
+    'leg right',
+    [
+      [175, 250],
+      [180, 395],
+    ],
+    17,
+    [60, 80, 150],
+  ],
+  [
+    'torso',
+    [
+      [150, 145],
+      [150, 215],
+    ],
+    45,
+    [70, 140, 90],
+  ],
+  [
+    'leg left',
+    [
+      [125, 250],
+      [116, 325],
+      [120, 395],
+    ],
+    17,
+    [70, 95, 170],
+  ],
+  [
+    'arm left',
+    [
+      [110, 130],
+      [55, 190],
+      [55, 265],
+    ],
+    15,
+    [230, 120, 40],
+  ],
+  [
+    'head',
+    [
+      [150, 70],
+      [150, 70],
+    ],
+    45,
+    [235, 190, 150],
+  ],
+  [
+    'mystery',
+    [
+      [165, 62],
+      [165, 62],
+    ],
+    7,
+    [30, 30, 40],
+  ],
+];
+
 function figure() {
-  const layers: [string, P[], number, [number, number, number]][] = [
-    [
-      'arm right',
-      [
-        [190, 130],
-        [245, 190],
-        [245, 265],
-      ],
-      15,
-      [200, 90, 40],
-    ],
-    [
-      'leg right',
-      [
-        [175, 250],
-        [180, 395],
-      ],
-      17,
-      [60, 80, 150],
-    ],
-    [
-      'torso',
-      [
-        [150, 145],
-        [150, 215],
-      ],
-      45,
-      [70, 140, 90],
-    ],
-    [
-      'leg left',
-      [
-        [125, 250],
-        [116, 325],
-        [120, 395],
-      ],
-      17,
-      [70, 95, 170],
-    ],
-    [
-      'arm left',
-      [
-        [110, 130],
-        [55, 190],
-        [55, 265],
-      ],
-      15,
-      [230, 120, 40],
-    ],
-    [
-      'head',
-      [
-        [150, 70],
-        [150, 70],
-      ],
-      45,
-      [235, 190, 150],
-    ],
-    [
-      'mystery',
-      [
-        [165, 62],
-        [165, 62],
-      ],
-      7,
-      [30, 30, 40],
-    ],
-  ];
   const files: { name: string; data: Uint8Array }[] = [];
   const stack: string[] = [];
-  layers.forEach(([name, line, radius, color], i) => {
+  FIGURE.forEach(([name, line, radius, color], i) => {
     const left = Math.min(...line.map((p) => p[0])) - radius - 2;
     const top = Math.min(...line.map((p) => p[1])) - radius - 2;
     const width = Math.max(...line.map((p) => p[0])) + radius + 2 - left;
     const height = Math.max(...line.map((p) => p[1])) + radius + 2 - top;
     const own = line.map(([x, y]): P => [x - left, y - top]);
-    files.push({ name: `data/${i}.png`, data: png(width, height, own, radius, color) });
+    files.push({ name: `data/${i}.png`, data: png(width, height, raster(width, height, own, radius, color)) });
     // the file lists the top layer first
     stack.unshift(`<layer name="${name}" src="data/${i}.png" x="${left}" y="${top}"/>`);
   });
@@ -232,7 +242,7 @@ function faces(openColor: [number, number, number]) {
   ];
   const files = layers.map(([, , , w, h, color], i) => ({
     name: `data/${i}.png`,
-    data: png(w, h, [[w / 2, h / 2]], Math.max(w, h) / 2, color),
+    data: png(w, h, raster(w, h, [[w / 2, h / 2]], Math.max(w, h) / 2, color)),
   }));
   const stack = layers
     .map(
@@ -291,4 +301,57 @@ test('a hidden state of a layer comes in as another picture of its slot, to swit
   expect((await slots(page)).slots).toHaveLength(2);
   await page.screenshot({ path: 'test-results/alternates-updated.png' });
   expect(errors).toEqual([]);
+});
+
+test('a page that embeds the editor hands over a file of See-through and its picture: the layers come in restored', async ({ page }) => {
+  const names: Record<string, string> = {
+    'arm right': 'handwear-l',
+    'leg right': 'legwear-l',
+    torso: 'topwear',
+    'leg left': 'legwear-r',
+    'arm left': 'handwear-r',
+    head: 'face',
+    mystery: 'headwear',
+  };
+  const [width, height] = [300, 420];
+  const layers = FIGURE.map(([name, line, radius, color]) => ({
+    name: names[name],
+    imageData: { width, height, data: raster(width, height, line, radius, color) },
+  }));
+  const psd = writePsdBuffer({ width, height, children: layers });
+  // the picture has a staff in the hand that no layer shows
+  const all = raster(width, height, [[55, 262], [55, 400]], 5, [130, 80, 40]); // prettier-ignore
+  for (const { imageData } of layers)
+    for (let i = 0; i < all.length; i += 4) if (imageData.data[i + 3]) all.set(imageData.data.subarray(i, i + 4), i);
+
+  await page.route('**/host.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<iframe src="/?cloud=1" style="width:1400px;height:860px"></iframe>' }),
+  );
+  await page.addInitScript(() => {
+    if (window.parent !== window) return;
+    const heard: object[] = [];
+    Object.assign(window, { heard });
+    window.addEventListener('message', (e: MessageEvent<{ channel?: string } | null>) => {
+      if (e.data?.channel === 'bone2d') heard.push(e.data);
+    });
+  });
+  await page.goto('/host.html');
+  const heard = (type: string) =>
+    page.evaluate((t) => (window as unknown as { heard: { type: string }[] }).heard.filter((m) => m.type === t).at(-1), type);
+  await expect.poll(() => heard('ready')).toMatchObject({ accepts: ['layers'] });
+  await page.evaluate(
+    ([file, image]) => {
+      const bytes = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+      const layers = new File([bytes(file)], 'hero.psd');
+      const picture = new File([bytes(image)], 'hero.png', { type: 'image/png' });
+      document.querySelector('iframe')!.contentWindow!.postMessage({ channel: 'bone2d', type: 'layers', layers, picture }, '*');
+    },
+    [psd.toString('base64'), Buffer.from(png(width, height, all)).toString('base64')],
+  );
+  await expect.poll(() => heard('layers-done')).toMatchObject({ count: 7 });
+  const dialog = page.frameLocator('iframe').getByRole('dialog', { name: 'Auto-rig' });
+  // what no layer had is there without asking for the picture, and nothing came in twice
+  await expect(dialog.locator('.rig-row')).toHaveCount(8);
+  await expect(dialog.locator('[data-bone="objects"]')).toHaveCount(1);
+  await expect(dialog.getByText('Have the original picture?')).toHaveCount(0);
 });

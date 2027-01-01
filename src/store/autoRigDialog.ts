@@ -7,6 +7,8 @@ import { createStore, useStore } from './store';
 export interface LayeredSource {
   file: PsdFile;
   slots: ReadonlyMap<PsdLayer, Id>;
+  /** The picture it was made from, when it came along: the layers are restored from it right away. */
+  picture?: File;
 }
 
 const autoRigDialogStore = createStore<{ open: boolean; source: LayeredSource | null }>({ open: false, source: null });

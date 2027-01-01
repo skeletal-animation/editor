@@ -128,9 +128,9 @@ const layerRegion = (ref: ImageRef, at: { x: number; y: number; rotation: number
  * Imports a Photoshop or OpenRaster file: every visible layer becomes a picture (groups are folders) and a slot with a region attachment, bottom layer
  * first, so the stack of the file is the draw order. Hidden layers that are other states of a visible one go into its slot as further
  * attachments. The slots go on the selected bone (the first one, or a new root when there is none).
- * One step in the history. Returns the number of layers imported.
+ * One step in the history. Returns the number of layers imported. `picture` is the one an AI made the file from, if it is at hand.
  */
-export async function importPsd(file: File): Promise<number> {
+export async function importPsd(file: File, picture?: File): Promise<number> {
   let psd;
   try {
     psd = await readLayered(file);
@@ -200,9 +200,9 @@ export async function importPsd(file: File): Promise<number> {
     ? `Imported layers: ${slotIds.length} from ${file.name}, hidden alternates: ${states}`
     : `Imported layers: ${slotIds.length} from ${file.name}`;
   toast(left > 0 ? `${head} (${left} hidden skipped)` : head, 'ok');
-  // a character that arrives in layers named after its body gets the auto-rig offered right away
+  // a character that arrives in layers named after its body gets the auto-rig offered right away; only a PSD comes with the pixels to compare
   if (doc.bones.length <= 1 && looksLikeCharacter(slotIds))
-    openAutoRig(isSeeThrough(psd.layers) ? ({ file: psd, slots } as LayeredSource) : null);
+    openAutoRig(!isOra(file) && isSeeThrough(psd.layers) ? ({ file: psd, slots, picture } as LayeredSource) : null);
   return slotIds.length;
 }
 

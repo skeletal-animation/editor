@@ -4,7 +4,7 @@
  * the parent page owns authentication and storage, the editor only opens and hands back project files.
  *
  * Protocol (channel "bone2d"):
- *   editor -> parent  { type: "ready", lang }                                  the editor is up and listens
+ *   editor -> parent  { type: "ready", lang, accepts }                         the editor is up and listens; `accepts` names the optional messages it knows
  *   parent -> editor  { type: "load", project: "<project file text>" }         open this project
  *   editor -> parent  { type: "loaded" | "error", ... }                        how the load went
  *   parent -> editor  { type: "save-request" }                                 hand the project back
@@ -12,10 +12,13 @@
  *   parent -> editor  { type: "saved" }                                        the host saved it: clear the unsaved-changes flag
  *   editor -> parent  { type: "lang", lang }                                   the user switched the language in the editor
  *   parent -> editor  { type: "lang", lang }                                   the user switched it in the host page
+ *   parent -> editor  { type: "layers", layers: File, picture?: File }         import a layered file, restored from the picture it was made from, and offer the auto-rig
+ *   editor -> parent  { type: "layers-done", count }                           how many layers came in (0: the file could not be read)
  *   parent -> editor  { type: "comments", comments }                           review comments from the project's shares: imported onto the timelines
  */
 import { getLang, setLang, subscribeLang } from '@/i18n';
 import { loadProjectText, serializeProject } from '@/store/project';
+import { importPsd } from '@/store/imageImportActions';
 import { importReviewComments } from '@/store/reviewActions';
 import { docStore } from '@/store/doc';
 import type { ReviewComment } from '@/core/review';
@@ -29,6 +32,8 @@ interface CloudMessage {
   lang?: unknown;
   message?: unknown;
   comments?: unknown;
+  layers?: unknown;
+  picture?: unknown;
 }
 
 /** Registers the cloud protocol. Does nothing unless the page is embedded and asked for it. */
@@ -36,9 +41,9 @@ export function initCloud(search: string) {
   const params = new URLSearchParams(search);
   if (!params.has('cloud') || window.parent === window) return;
   const send = (msg: Record<string, unknown>) => window.parent.postMessage({ channel: CHANNEL, ...msg }, '*');
-  send({ type: 'ready', lang: getLang() });
+  send({ type: 'ready', lang: getLang(), accepts: ['layers'] });
   const stopLang = subscribeLang(() => send({ type: 'lang', lang: getLang() }));
-  window.addEventListener('message', (e) => {
+  const listen = (e: MessageEvent) => {
     if (e.source !== window.parent) return; // only the page that embeds us may talk to us
     const msg = e.data as CloudMessage | null;
     if (!msg || typeof msg !== 'object' || msg.channel !== CHANNEL) return;
@@ -54,9 +59,17 @@ export function initCloud(search: string) {
       docStore.markSaved(); // the host stored the project: drop the unsaved-changes flag
     } else if (msg.type === 'lang' && (msg.lang === 'en' || msg.lang === 'zh')) {
       setLang(msg.lang);
+    } else if (msg.type === 'layers' && msg.layers instanceof File) {
+      importPsd(msg.layers, msg.picture instanceof File ? msg.picture : undefined)
+        .then((count) => send({ type: 'layers-done', count }))
+        .catch((err: Error) => send({ type: 'error', message: err.message }));
     } else if (msg.type === 'comments' && Array.isArray(msg.comments)) {
       importReviewComments(msg.comments as ReviewComment[]);
     }
-  });
-  return stopLang;
+  };
+  window.addEventListener('message', listen);
+  return () => {
+    stopLang();
+    window.removeEventListener('message', listen);
+  };
 }
