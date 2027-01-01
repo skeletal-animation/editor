@@ -5,6 +5,12 @@ import { newBone, newSlot } from '@/core/model';
 import type { Id, ImageRef, RegionAttachment } from '@/core/model';
 import { commonShift, isPsd, layerCenter, readPsdFile } from '@/core/import/psd';
 import type { PsdFile, PsdLayer, PsdPixels } from '@/core/import/psd';
+import { isSeeThrough, tidySeeThrough } from '@/core/import/seeThrough';
+import { findMissing } from '@/core/import/missing';
+import type { MissingPart } from '@/core/import/missing';
+import { compareWithOriginal } from '@/core/import/original';
+import { restoreVisible } from '@/core/import/restore';
+import type { Restored } from '@/core/import/restore';
 import { isOra, readOraFile } from '@/core/import/ora';
 import type { PngPicture } from '@/core/import/ora';
 import { findAlternates } from '@/core/import/alternates';
@@ -21,6 +27,7 @@ import { project, skeletonDoc } from './accessors';
 import { keepPixelsForUndo } from './imageActions';
 import { rigCandidates } from './autoRigActions';
 import { openAutoRig } from './autoRigDialog';
+import type { LayeredSource } from './autoRigDialog';
 
 export async function importImageFiles(files: File[], paths?: string[]): Promise<string[]> {
   const refs: ImageRef[] = [];
@@ -87,8 +94,8 @@ function placeOnBone(
 
 type LayerPicture = PsdPixels | PngPicture;
 
-const readLayered = async (file: File): Promise<PsdFile<LayerPicture>> =>
-  isOra(file) ? readOraFile(await file.arrayBuffer()) : readPsdFile(await file.arrayBuffer());
+const readLayered = async (file: File, known: readonly ImageRef[] = []): Promise<PsdFile<LayerPicture>> =>
+  isOra(file) ? readOraFile(await file.arrayBuffer()) : tidySeeThrough(await readPsdFile(await file.arrayBuffer()), known);
 
 function pictureToPng(px: LayerPicture): Promise<Blob> {
   // an OpenRaster layer is a PNG already
@@ -164,6 +171,7 @@ export async function importPsd(file: File): Promise<number> {
   const root = live ? null : newBone({ name: freshName('root', doc.bones) });
   const boneId = live ? live.data.id : root!.id;
   const slotIds: Id[] = [];
+  const slots = new Map<Layer, Id>();
   docStore.update(isOra(file) ? 'Import ORA' : 'Import PSD', (d) => {
     if (root) d.skeleton.bones.push(root);
     const skin = d.skeleton.skins[0];
@@ -183,6 +191,7 @@ export async function importPsd(file: File): Promise<number> {
         skin.attachments[slot.id][picture.ref.name] = layerRegion(picture.ref, placeOnBone(live, center[0], center[1]));
       }
       slotIds.push(slot.id);
+      slots.set(layer, slot.id);
     }
   });
   if (slotIds.length) setSelection({ slot: slotIds[slotIds.length - 1], bones: [boneId] });
@@ -192,8 +201,83 @@ export async function importPsd(file: File): Promise<number> {
     : `Imported layers: ${slotIds.length} from ${file.name}`;
   toast(left > 0 ? `${head} (${left} hidden skipped)` : head, 'ok');
   // a character that arrives in layers named after its body gets the auto-rig offered right away
-  if (doc.bones.length <= 1 && looksLikeCharacter(slotIds)) openAutoRig();
+  if (doc.bones.length <= 1 && looksLikeCharacter(slotIds))
+    openAutoRig(isSeeThrough(psd.layers) ? ({ file: psd, slots } as LayeredSource) : null);
   return slotIds.length;
+}
+
+async function readPixels(file: File): Promise<PsdPixels> {
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  return context.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+/**
+ * Compares the layers of a file with the picture they were made from. What the picture shows of a layer gets its pixels from there, and what
+ * no layer has is added, each part as a slot right below the layer that covers its seam. One step in the history. Returns whether anything
+ * changed, and the new slots, each with the slot of the layer it belongs to.
+ */
+export async function restoreFromOriginal({ file, slots }: LayeredSource, picture: File): Promise<{ done: boolean; added: Map<Id, Id> }> {
+  const added = new Map<Id, Id>();
+  const parts: (MissingPart & { ref: ImageRef })[] = [];
+  let moved: Restored['moved'] = [];
+  const repainted: { name: string; before: ImageAsset | undefined; after: ImageAsset }[] = [];
+  try {
+    const compared = compareWithOriginal(file, await readPixels(picture));
+    if (typeof compared === 'string') {
+      if (compared === 'other') toast('This is not the picture the layers were made from', 'error');
+      else toast('The character does not stand out: use a picture with a clear or plain background', 'error');
+      return { done: false, added };
+    }
+    for (const part of findMissing(file, compared))
+      parts.push({ ...part, ref: await assets.addFile(await pictureToPng(part.layer.pixels), part.layer.name) });
+    const restored = restoreVisible(file, compared);
+    moved = restored.moved;
+    for (const [layer, pixels] of restored.pixels) {
+      const name = skeletonDoc().slots.find((s) => s.id === slots.get(layer))?.attachment;
+      if (name) repainted.push({ name, before: assets.get(name), after: await assets.decode(name, await pictureToPng(pixels)) });
+    }
+  } catch (e) {
+    toast(`Could not read ${picture.name}`, 'error');
+    console.error(e);
+    return { done: false, added };
+  }
+  for (const change of repainted) {
+    assets.set(change.name, change.after);
+    change.after = assets.get(change.name)!;
+  }
+  const setup = getSetupSkeleton();
+  docStore.update('Restore from the original picture', (d) => {
+    for (const { name } of repainted) {
+      const image = d.images.find((i) => i.name === name);
+      if (image) image.rev = (image.rev ?? 0) + 1;
+    }
+    const place = (layer: PsdLayer) => d.skeleton.slots.findIndex((s) => s.id === slots.get(layer));
+    for (const { layer, below } of moved) {
+      if (place(layer) < 0 || place(below) < 0) continue;
+      const [slot] = d.skeleton.slots.splice(place(layer), 1);
+      d.skeleton.slots.splice(place(below), 0, slot);
+    }
+    for (const { ref, layer, beside, below } of parts) {
+      const host = d.skeleton.slots.find((s) => s.id === slots.get(beside));
+      const live = host && setup.boneById(host.bone);
+      if (!host || !live) continue;
+      const center = layerCenter(file, layer);
+      const slot = newSlot({ name: freshName(ref.name, d.skeleton.slots), bone: host.bone, attachment: ref.name });
+      d.images.push({ ...ref, psd: center });
+      d.skeleton.slots.splice(Math.max(0, place(below)), 0, slot);
+      d.skeleton.skins[0].attachments[slot.id] = { [ref.name]: layerRegion(ref, placeOnBone(live, center[0], center[1])) };
+      added.set(slot.id, host.id);
+    }
+  });
+  if (repainted.length) keepPixelsForUndo(repainted);
+  toast(`Restored from the original: ${repainted.length} layers, ${added.size} missing parts added`, 'ok');
+  return { done: true, added };
 }
 
 /** Three or more different parts of a body among the names of the new slots. */
@@ -211,7 +295,7 @@ export async function reimportPsd(file: File): Promise<{ updated: number; added:
   const none = { updated: 0, added: 0 };
   let psd;
   try {
-    psd = await readLayered(file);
+    psd = await readLayered(file, project().images);
   } catch (e) {
     toast(`Could not read ${file.name}`, 'error');
     console.error(e);

@@ -2,13 +2,14 @@
  * The auto-rig dialog: what every picture of the character shows, as the names say it and as the user corrects it, with the skeleton
  * that comes out of it drawn over the pictures before anything is built.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PARTS } from '@/core/autorig';
 import type { Part, RigPlan, Side } from '@/core/autorig';
 import { assets } from '@/store/assets';
 import { autoRig, planFor, rigCandidates, rigShapes } from '@/store/autoRigActions';
 import type { RigCandidate } from '@/store/autoRigActions';
-import { closeAutoRig, useAutoRigDialog } from '@/store/autoRigDialog';
+import { closeAutoRig, useAutoRigDialog, useAutoRigSource } from '@/store/autoRigDialog';
+import { restoreFromOriginal } from '@/store/imageImportActions';
 import { Button, Dialog, SelectField, Toggle } from '../ui/controls';
 import { Field } from '../ui/Field';
 import { viewportApi } from '../viewport/Viewport';
@@ -28,6 +29,7 @@ const PART_NAMES: Record<Part, string> = {
   foot: 'Foot',
   leg: 'Whole leg',
   tail: 'Tail',
+  held: 'Held in the hand',
   near: 'Closest bone',
   keep: 'Leave as it is',
 };
@@ -39,7 +41,7 @@ const SIDE_OPTIONS: { value: Side; label: string }[] = [
   { value: 'front', label: 'Front' },
   { value: 'back', label: 'Back' },
 ];
-const UNSIDED: ReadonlySet<Part> = new Set<Part>(['hips', 'torso', 'neck', 'head', 'face', 'near', 'keep']);
+const UNSIDED: ReadonlySet<Part> = new Set<Part>(['hips', 'torso', 'neck', 'head', 'face', 'held', 'near', 'keep']);
 
 /** Where the dialog is mounted: renders nothing while it is closed. */
 export function AutoRigHost() {
@@ -117,12 +119,28 @@ function AutoRigDialog() {
   const [faceBones, setFaceBones] = useState(true);
   const [marked, setMarked] = useState<string | null>(null);
   // looking at the pictures takes a moment: once, when the dialog opens
-  const [shapes] = useState(() => rigShapes(rows.map((r) => r.slotId)));
+  const [shapes, setShapes] = useState(() => rigShapes(rows.map((r) => r.slotId)));
   const options = useMemo(() => ({ legIk, armIk, faceBones }), [legIk, armIk, faceBones]);
   const plan = useMemo(() => planFor(rows, shapes, options), [rows, shapes, options]);
   const meshes = plan.layers.filter((l) => l.bones.length > 1).length;
   const change = (slotId: string, patch: Partial<RigCandidate>) =>
     setRows((list) => list.map((r) => (r.slotId === slotId ? { ...r, ...patch } : r)));
+  const source = useAutoRigSource();
+  const original = useRef<HTMLInputElement>(null);
+  const [searching, setSearching] = useState<'no' | 'now' | 'done'>('no');
+  const restore = async (file: File) => {
+    if (!source) return;
+    setSearching('now');
+    // the button shows that it works before the comparison takes the page for a moment
+    await new Promise((done) => setTimeout(done, 50));
+    const { done, added } = await restoreFromOriginal(source, file);
+    setSearching(done ? 'done' : 'no');
+    if (!done) return;
+    const known = new Map(rows.map((r) => [r.slotId, r]));
+    const all = rigCandidates().map((r) => known.get(r.slotId) ?? { ...r, beside: added.get(r.slotId) });
+    setShapes(rigShapes(all.map((r) => r.slotId)));
+    setRows(all);
+  };
   const build = () => {
     autoRig(rows, options);
     closeAutoRig();
@@ -147,7 +165,7 @@ function AutoRigDialog() {
           <span className="hint-text">{`Bones: ${plan.bones.length}, meshes: ${meshes}`}</span>
           <span className="spacer" />
           <Button onClick={closeAutoRig}>Cancel</Button>
-          <Button primary onClick={build} disabled={!plan.bones.length}>
+          <Button primary onClick={build} disabled={!plan.bones.length || searching === 'now'}>
             Build rig
           </Button>
         </>
@@ -156,6 +174,28 @@ function AutoRigDialog() {
       <p className="hint-text mb">
         Say what every picture shows. The skeleton is drawn from that and from the shapes of the pictures; one Undo takes it away again.
       </p>
+      {source && searching !== 'done' && (
+        <Field
+          label="Have the original picture?"
+          title="The AI that made this file painted every layer anew and leaves out what it has no name for, such as a weapon. With the picture it was made from, all that can be seen is put back as it was, and what is missing is added as layers."
+        >
+          <Button small disabled={searching === 'now'} onClick={() => original.current?.click()}>
+            {searching === 'now' ? 'Comparing…' : 'Restore from the original…'}
+          </Button>
+          <input
+            ref={original}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            aria-label="The original picture"
+            hidden
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) await restore(file);
+            }}
+          />
+        </Field>
+      )}
       <div className="rig-dialog">
         <div className="rig-rows">
           {rows.map((r) => (
@@ -188,7 +228,7 @@ function AutoRigDialog() {
             </div>
           ))}
         </div>
-        <Preview rows={rows} plan={plan} marked={marked} />
+        <Preview key={searching} rows={rows} plan={plan} marked={marked} />
       </div>
       <Field label="IK for legs" title="Each leg gets an IK constraint and a target to pull its foot by">
         <Toggle on={legIk} onChange={setLegIk} title="IK for legs" />

@@ -1,7 +1,16 @@
-/** Whether the auto-rig dialog is open. */
+/** Whether the auto-rig dialog is open, and the file whose layers it is about. */
+import type { PsdFile, PsdLayer } from '@/core/import/psd';
+import type { Id } from '@/core/model';
 import { createStore, useStore } from './store';
 
-const autoRigDialogStore = createStore<{ open: boolean }>({ open: false });
+/** A file an AI made from one picture, just imported, and the slot each of its layers went to: what it left out can still be added. */
+export interface LayeredSource {
+  file: PsdFile;
+  slots: ReadonlyMap<PsdLayer, Id>;
+}
+
+const autoRigDialogStore = createStore<{ open: boolean; source: LayeredSource | null }>({ open: false, source: null });
 export const useAutoRigDialog = (): boolean => useStore(autoRigDialogStore, (s) => s.open);
-export const openAutoRig = () => autoRigDialogStore.set({ open: true });
-export const closeAutoRig = () => autoRigDialogStore.set({ open: false });
+export const useAutoRigSource = (): LayeredSource | null => useStore(autoRigDialogStore, (s) => s.source);
+export const openAutoRig = (source: LayeredSource | null = null) => autoRigDialogStore.set({ open: true, source });
+export const closeAutoRig = () => autoRigDialogStore.set({ open: false, source: null });

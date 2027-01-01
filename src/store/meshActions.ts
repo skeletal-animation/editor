@@ -482,14 +482,14 @@ export function unbindMeshFromBones(slotId: Id, name: string) {
 
 /**
  * A picture as a mesh that follows its bones: rows of vertices where it bends (`joints`, in the scene), automatic weights, and with
- * `firm` a part of it that follows the second bone alone. For the auto-rig, which turns it into a step of its own history entry.
+ * `firm` parts of it that follow one bone alone. For the auto-rig, which turns it into a step of its own history entry.
  */
 export function bendMesh(
   slotId: Id,
   name: string,
   boneIds: Id[],
   joints: readonly { at: [number, number]; along: [number, number] }[],
-  firm?: Parameters<typeof holdFirm>[3],
+  firm: readonly ({ bone: Id } & Parameters<typeof holdFirm>[3])[] = [],
 ) {
   const region = getRegion(slotId, name);
   const img = region && assets.getImageData(setupPicture(region) ?? region.path);
@@ -520,7 +520,7 @@ export function bendMesh(
     height: region.height,
   };
   writeMesh(slotId, name, mesh, 'Convert to mesh');
-  bindMeshToBones(slotId, name, boneIds, firm && ((weights, world) => holdFirm(weights, world, boneIds[1], firm)));
+  bindMeshToBones(slotId, name, boneIds, (weights, world) => firm.reduce((w, f) => holdFirm(w, world, f.bone, f), weights));
 }
 
 /** The selected vertices of this mesh (Spine: Auto, Smooth, Prune and Swap work on them; with none selected, on the whole mesh). */

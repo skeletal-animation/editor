@@ -13,6 +13,22 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '1.8.2',
+    date: '2027-01-01',
+    en: [
+      'Auto-rig takes the Photoshop files of See-through, the AI that takes one picture of a character apart: the names of its layers are understood, the faint specks in the corners of the canvas are wiped, and legs, shoes and arms that come as one layer are cut into left and right, along the line between them when they touch. Things in both hands that come as one layer are told apart.',
+      'Auto-rig puts a weapon or another thing in a hand on a bone of its own that turns with that hand. What no hand reaches stays with the body, and so does a big load such as a backpack.',
+      'Auto-rig: an arm or a leg painted in one piece bends only around its joint. Hands are no longer squashed when the elbow closes far. Legs under a long coat and arms with a raised hand get their joints at the right end.',
+      'See-through paints every layer anew and leaves out what it has no name for, such as a bow or antlers. "Restore from the original" in the Auto-rig window compares the layers with the picture they were made from: what can be seen is put back as the artist painted it, layers that cover something by mistake are cut open, and missing parts are added on the right bones. Only what was hidden in the picture stays an estimate.',
+    ],
+    zh: [
+      '自动绑定支持 See-through（把单张角色图拆成图层的 AI）导出的 Photoshop 文件：能识别它的图层名，清除画布角落的淡色噪点，并把画在同一图层里的双腿、双脚和双臂拆成左右两侧，贴在一起的沿两者之间的描边切开。两只手各拿的东西画在同一图层时也会分开。',
+      '自动绑定会给武器等手持物单独建一根骨骼，并跟随持握它的手。没有手碰到的物件，以及背包这类大件，仍跟随身体。',
+      '自动绑定：画成一整块的手臂和腿只在关节附近弯曲，肘部大幅弯曲时手掌不再被压扁。长外套下的腿、抬着手的手臂不再把两端的关节认反。',
+      'See-through 会重画每个图层，还会漏掉它认不出的东西，例如弓或鹿角。自动绑定窗口中的“用原图还原”会把图层与原图比对：看得见的部分换回原画，误盖住画面的图层会被切开，缺少的部分补成图层并绑到对应骨骼。只有原图里被挡住的部分仍是估算。',
+    ],
+  },
+  {
     version: '1.8.1',
     date: '2026-12-21',
     en: [

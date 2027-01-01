@@ -28,12 +28,15 @@ export interface RigCandidate {
   /** What the names say it is; a slot that already has a bone of its own is left alone unless asked. */
   part: Part;
   side: Side;
+  beside?: Id;
 }
 
 export interface RigChoice {
   slotId: Id;
   part: Part;
   side: Side;
+  /** The slot this one belongs to, when that is known. */
+  beside?: Id;
 }
 
 /** The picture a slot shows in the default skin, when it is a plain picture. */
@@ -97,7 +100,7 @@ export function planFor(choices: readonly RigChoice[], shapes: ReturnType<typeof
   return planRig(
     choices.flatMap((c) => {
       const shape = shapes.get(c.slotId);
-      return shape ? [{ id: c.slotId, part: c.part, side: c.side, ...shape }] : [];
+      return shape ? [{ id: c.slotId, part: c.part, side: c.side, beside: c.beside, ...shape }] : [];
     }),
     opts,
   );
@@ -141,7 +144,13 @@ export function autoRig(choices: readonly RigChoice[], opts: RigOptions): { bone
       setSlotBone(layer.id, bones[0]);
       const att = pictureOf(layer.id);
       if (bones.length > 1 && att) {
-        bendMesh(layer.id, att.name, bones, layer.joints, layer.firm);
+        bendMesh(
+          layer.id,
+          att.name,
+          bones,
+          layer.joints,
+          layer.firm?.flatMap((f) => (ids.has(f.bone) ? [{ ...f, bone: ids.get(f.bone)! }] : [])),
+        );
         meshes++;
       }
     }

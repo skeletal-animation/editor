@@ -8,7 +8,7 @@ import type { Id } from './model';
 
 export type Point = [number, number];
 
-/** What a layer shows. `near` goes on whatever bone is closest, `keep` is left as it is. */
+/** What a layer shows. `held` is a thing in a hand, `near` goes on whatever bone is closest, `keep` is left as it is. */
 export const PARTS = [
   'hips',
   'torso',
@@ -24,6 +24,7 @@ export const PARTS = [
   'foot',
   'leg',
   'tail',
+  'held',
   'near',
   'keep',
 ] as const;
@@ -43,20 +44,25 @@ const PATTERNS: [Part, RegExp, RegExp?][] = [
   [
     'face',
     words(
-      'eyes?|eyelids?|eyelashes|eyebrows?|brows?|pupils?|iris|mouth|lips?|nose|ears?|hair|hairs|ponytails?|pigtails?|bangs|fringe|' +
-        'hats?|helmet|face|teeth|tooth|tongue|beard|m(?:o)?ustache',
+      'eyes?|eyewhites?|eyelids?|eyelash|eyelashes|eyebrows?|brows?|pupils?|iris|irides|mouth|lips?|nose|ears?|hair|hairs|ponytails?|pigtails?|bangs|fringe|' +
+        'hats?|helmet|headwear|eyewear|earwear|face|teeth|tooth|tongue|beard|m(?:o)?ustache',
     ),
     /眼|睫|瞳|眉|嘴|唇|鼻|耳|发|髮|帽|脸|臉|牙|舌|胡/,
   ],
-  ['arm', words('arms?'), /手臂|胳膊|臂/],
+  ['arm', words('arms?|handwear'), /手臂|胳膊|臂/],
   ['hand', words('hands?|palms?|fists?|fingers?|thumbs?'), /手/],
-  ['foot', words('foot|feet|shoes?|boots?|toes?'), /脚|腳|足|鞋|靴/],
-  ['leg', words('legs?'), /腿/],
-  ['neck', words('neck'), /脖|颈|頸/],
+  ['foot', words('foot|feet|footwear|shoes?|boots?|toes?'), /脚|腳|足|鞋|靴/],
+  ['leg', words('legs?|legwear'), /腿/],
+  ['neck', words('neck|neckwear'), /脖|颈|頸/],
   ['head', words('head|skull'), /头|頭/],
-  ['hips', words('hips?|pelvis|waist'), /胯|臀|腰|髋/],
-  ['torso', words('torso|body|chest|trunk|spine|abdomen'), /身|躯|軀|胸/],
+  ['hips', words('hips?|pelvis|waist|bottomwear'), /胯|臀|腰|髋/],
+  ['torso', words('torso|body|chest|trunk|spine|abdomen|topwear'), /身|躯|軀|胸/],
   ['tail', words('tails?'), /尾/],
+  [
+    'held',
+    words('weapons?|swords?|blades?|daggers?|knife|axes?|spears?|staff|wands?|hammers?|shields?|bow|guns?|rifles?|pistols?|objects?'),
+    /武器|[剑劍刀](?!鞘)|枪|槍|弓|盾|斧|杖|道具/,
+  ],
 ];
 
 const SIDES: [Side, RegExp, RegExp?][] = [
@@ -89,7 +95,7 @@ export function guessPart(name: string): { part: Part; side: Side } {
 
 /** How a piece of the head turns: hair swings from its top, ears and hats stand on their bottom, the rest turns about its middle. */
 const HANGING: [RegExp, RegExp] = [words('hair|hairs|ponytails?|pigtails?|bangs|fringe|beard'), /发|髮|胡|辫/];
-const STANDING: [RegExp, RegExp] = [words('ears?|hats?|helmet|horns?'), /耳(?!环)|帽|角/];
+const STANDING: [RegExp, RegExp] = [words('ears?|hats?|helmet|headwear|horns?'), /耳(?!环)|帽|角/];
 /** The picture of the face itself, which is the head and gets no bone of its own. */
 const FACE_BASE = /^(?:face|脸|臉|面部)$/;
 
@@ -99,6 +105,8 @@ export interface RigLayer {
   name?: string;
   part: Part;
   side: Side;
+  /** The layer this one belongs to, when that is known: it goes on a bone of that layer unless it is a part of its own. */
+  beside?: Id;
   /** Opaque places of the picture in the scene, taken on an even grid. */
   points: Point[];
   /** The distance between neighbouring places of that grid. */
@@ -120,8 +128,8 @@ interface RigSkin {
   bones: string[];
   /** Where that mesh bends: the place, and the direction the limb runs there. */
   joints: { at: Point; along: Point }[];
-  /** The part of the mesh that follows the second bone alone: from `at` along `along` its share grows, and is all `over` further. */
-  firm?: { at: Point; along: Point; over: number };
+  /** The parts of the mesh that follow one of `bones` alone: from `at` along `along` its share grows, and is all `over` further. */
+  firm?: { bone: string; at: Point; along: Point; over: number }[];
 }
 
 interface RigIk {
@@ -180,6 +188,8 @@ function bounds(points: readonly Point[]) {
   }
   return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY, cx: (minX + maxX) / 2 };
 }
+
+const area = (shape: Shape) => shape.points.length * shape.step * shape.step;
 
 /** The two ends of a long shape, the one closer to `anchor` first, each where a joint would be: half a width inside the end. */
 function ends(shape: Shape, anchor: Point): { near: Point; far: Point; width: number } {
@@ -356,6 +366,14 @@ export function planRig(input: readonly RigLayer[], opts: RigOptions): RigPlan {
     const met = above && overlap(body, above);
     neckBase = met && met[1] > b.minY + b.height / 2 ? met : top;
     hipPoint = hips && torso ? mean(hips.points) : [mean(body.points)[0], b.minY + b.height * 0.12];
+    if (!hips) {
+      // a coat reaches far below the hips: the legs begin higher up than its hem
+      for (const l of layers) {
+        if (l.part !== 'leg' && l.part !== 'thigh') continue;
+        const leg = ends(l, neckBase);
+        if (leg.near[1] > leg.far[1]) hipPoint[1] = Math.min(Math.max(hipPoint[1], leg.near[1]), b.minY + b.height * 0.6);
+      }
+    }
     let waist = add(hipPoint, sub(neckBase, hipPoint), 0.2);
     if (hips && torso) {
       const o = overlap(hips, torso);
@@ -369,7 +387,7 @@ export function planRig(input: readonly RigLayer[], opts: RigOptions): RigPlan {
     if (t && waist[1] > t.minY + t.height * 0.1 && waist[1] < t.maxY - t.height * 0.1) {
       const along = unit(sub(neckBase, waist));
       const over = dist(waist, neckBase) * 0.5;
-      put(torso, ['hips', 'torso'], [{ at: add(waist, along, over), along }], { at: waist, along, over });
+      put(torso, ['hips', 'torso'], [{ at: add(waist, along, over), along }], [{ bone: 'torso', at: waist, along, over }]);
     } else put(torso, ['torso']);
     put(hips, ['hips']);
   }
@@ -403,6 +421,7 @@ export function planRig(input: readonly RigLayer[], opts: RigOptions): RigPlan {
   }
 
   // ---- limbs
+  const hands: { bone: string; shape: Shape; at: Point; width: number; arm: number }[] = [];
   for (const family of FAMILIES) {
     const isArm = family.whole === 'arm';
     const anchor = isArm ? neckBase : hipPoint;
@@ -418,15 +437,30 @@ export function planRig(input: readonly RigLayer[], opts: RigOptions): RigPlan {
       const extremity = shapeOf(family.end, side);
       const present = segments.flatMap((s, i) => (s ? [{ shape: s, i }] : []));
       const keys: string[] = [];
+      const arm = layers.reduce((sum, l) => sum + (parts.includes(l.part) && l.side === side ? area(l) : 0), 0);
       let last: { shape: Shape; far: Point; width: number } | null = null;
 
       if (!present.length && whole) {
         const e = ends(whole, anchor);
+        // the end that goes under the body is the shoulder, also when a raised hand is closer to the neck
+        const over = layers.slice(layers.findIndex((l) => l.id === whole.ids[0]) + 1).filter((l) => l.part === 'torso');
+        const under = isArm ? over.flatMap((l) => shared(l, whole)) : [];
+        if (under.length >= whole.points.length * 0.05) {
+          const shoulder = mean(under);
+          if (dist(shoulder, e.far) < dist(shoulder, e.near)) [e.near, e.far] = [shoulder, e.near];
+        }
         const wrist = extremity ? join(whole, e.far, extremity, e.far, e.width) : e.far;
         const elbow = bend(whole, e.near, wrist);
         keys.push(bone(key(0), name(0), parent, e.near, elbow));
         keys.push(bone(key(1), name(1), keys[0], elbow, wrist));
-        put(whole, [...keys], [{ at: elbow, along: unit(sub(wrist, e.near)) }]);
+        // away from the bend each half is stiff: a hand that followed the upper arm a little would be squashed when the elbow closes
+        const firm = [e.near, wrist].map((end, i) => ({
+          bone: keys[i],
+          at: elbow,
+          along: unit(sub(end, elbow)),
+          over: Math.min(e.width, dist(end, elbow) * 0.6),
+        }));
+        put(whole, [...keys], [{ at: elbow, along: unit(sub(wrist, e.near)) }], firm);
         last = { shape: whole, far: wrist, width: e.width };
       } else if (present.length) {
         const spans = [];
@@ -461,11 +495,50 @@ export function planRig(input: readonly RigLayer[], opts: RigOptions): RigPlan {
         const from = last ? last.far : ends(extremity, anchor).near;
         const hand = bone(key(2), name(2), keys.at(-1) ?? parent, from, tip(extremity, from));
         put(extremity, [hand]);
+        if (isArm)
+          hands.push({
+            bone: hand,
+            shape: extremity,
+            at: mean(extremity.points),
+            width: last?.width ?? dist(from, mean(extremity.points)),
+            arm,
+          });
+      } else if (isArm && last && keys.length) {
+        const { shape, far, width } = last;
+        const palm = shape.points.filter((p) => dist(p, far) <= width);
+        hands.push({ bone: keys[keys.length - 1], shape: { points: palm, step: shape.step }, at: far, width, arm });
       }
       if (keys.length === 2 && (isArm ? opts.armIk : opts.legIk) && last) {
         plan.ik.push({ end: keys[1], name: family.whole + suffix, at: last.far });
       }
     }
+  }
+
+  // ---- things in a hand: each on a bone of its own that turns where the hand has it
+  for (const l of layers) {
+    if (l.part !== 'held') continue;
+    let grip: { hand: (typeof hands)[number]; gap: number } | null = null;
+    for (const hand of hands) {
+      const gap = l.points.reduce((m, p) => Math.min(m, dist(p, hand.at)), Infinity);
+      const reached = gap <= hand.width * 0.75 || shared(hand.shape, l).length >= 3;
+      if (reached && (!grip || gap < grip.gap)) grip = { hand, gap };
+    }
+    // what no hand reaches (a sword on the back) is a detail like any other
+    if (!grip) continue;
+    // a hand touches a big backpack, but the body carries it
+    if (chest && area(l) > grip.hand.arm * 3) {
+      plan.layers.push({ id: l.id, bones: [chest], joints: [] });
+      continue;
+    }
+    const { at, bone: parent, width } = grip.hand;
+    // the place in the hand, which is not on the axis of a thing that is bent, like a bow
+    const hold = Math.max(width / 2, grip.gap + l.step * 2);
+    const from = mean(l.points.filter((p) => dist(p, at) <= hold));
+    const { far } = ends(l, at);
+    const along = unit(sub(far, from));
+    const own = (l.name ?? '').split('/').at(-1) || 'held';
+    const to = dist(from, far) > l.step ? far : add(from, along, Math.max(l.step * 2, 1));
+    plan.layers.push({ id: l.id, bones: [bone(`held:${l.id}`, own, parent, from, to)], joints: [] });
   }
 
   // ---- tails: three bones along each one
@@ -490,8 +563,8 @@ export function planRig(input: readonly RigLayer[], opts: RigOptions): RigPlan {
   layers.forEach((l, at) => {
     if (done.has(l.id) || !plan.bones.length) return;
     // the layers stand bottom first: the topmost one under this layer that holds nearly all of it
-    let under: string[] | undefined;
-    for (let k = at - 1; k >= 0 && !under && l.part === 'near'; k--) {
+    let under = l.beside === undefined ? undefined : done.get(l.beside);
+    for (let k = at - 1; k >= 0 && !under && (l.part === 'near' || l.part === 'held'); k--) {
       const bones = done.get(layers[k].id);
       if (bones && shared(layers[k], l).length >= l.points.length * 0.8) under = bones;
     }

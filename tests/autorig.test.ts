@@ -40,7 +40,20 @@ describe('the part a layer name speaks of', () => {
     ['neck', 'neck', ''],
     ['pelvis', 'hips', ''],
     ['background', 'keep', ''],
-    ['sword', 'near', ''],
+    ['sword', 'held', ''],
+    ['left hand/sword', 'held', ''],
+    ['sword hand', 'hand', ''],
+    ['hair bow', 'face', ''],
+    ['长剑', 'held', ''],
+    ['剑鞘', 'near', ''],
+    ['topwear', 'torso', ''],
+    ['bottomwear', 'hips', ''],
+    ['handwear-l', 'arm', 'l'],
+    ['legwear-r', 'leg', 'r'],
+    ['footwear-r', 'foot', 'r'],
+    ['headwear', 'face', ''],
+    ['irides-l', 'face', ''],
+    ['objects', 'held', ''],
     ['身体', 'torso', ''],
     ['头', 'head', ''],
     ['头发', 'face', ''],
@@ -403,6 +416,27 @@ describe('auto-rig', () => {
     expect(folded(turn(-60))).toBeLessThan(0.01);
   });
 
+  it('keeps the far ends of a limb painted in one piece on their own bone', () => {
+    run();
+    const mesh = attachment('arm_l') as MeshAttachment;
+    const world = meshWorldPositions(mesh, setupMats().slotMat(slots.arm_l), setupMats().mats);
+    const joint = from('forearm-l');
+    const own = (i: number, name: string) => mesh.weights![i].find((w) => w[0] === bone(name).data.id)?.[3] ?? 0;
+    let [hand, shoulder] = [0, 0];
+    for (let i = 0; i < world.length / 2; i++) {
+      // the arm is 30 wide, runs up to the right above the elbow and straight down below it
+      if (world[i * 2 + 1] < joint[1] - 35) {
+        hand++;
+        expect(own(i, 'forearm-l')).toBeGreaterThan(0.97);
+      }
+      if (world[i * 2] - joint[0] + world[i * 2 + 1] - joint[1] > 35 * Math.SQRT2) {
+        shoulder++;
+        expect(own(i, 'upper-arm-l')).toBeGreaterThan(0.97);
+      }
+    }
+    expect(Math.min(hand, shoulder)).toBeGreaterThan(2);
+  });
+
   it('folds a limb painted in one piece less than a plain trace does', () => {
     run();
     const upper = bone('upper-arm-l');
@@ -547,6 +581,114 @@ describe('the pieces of a head and the details painted on a part', () => {
     const plan = planRig([head, eye, glint], options);
     expect(plan.layers.find((l) => l.id === 'glint')!.bones).toEqual(plan.layers.find((l) => l.id === 'eye')!.bones);
     expect(plan.layers.find((l) => l.id === 'eye')!.bones).not.toEqual(['head']);
+  });
+});
+
+describe('which end of a limb is the joint to the body', () => {
+  const options = { legIk: false, armIk: false, faceBones: true };
+  const from = (layers: RigLayer[], name: string) => planRig(layers, options).bones.find((b) => b.name === name)!.from;
+
+  it('is the upper end of the legs, also under a coat that reaches below the knees', () => {
+    const coat = layerOf(
+      'coat',
+      'torso',
+      [
+        [0, 300],
+        [0, 90],
+      ],
+      40,
+    );
+    const leg = layerOf(
+      'leg',
+      'leg',
+      [
+        [10, 200],
+        [10, 10],
+      ],
+      12,
+    );
+    expect(from([leg, coat], 'thigh')[1]).toBeGreaterThan(180);
+    expect(from([leg, coat], 'hips')[1]).toBeGreaterThan(180);
+  });
+
+  it('is the end of an arm that goes under the body, also when the hand is raised closer to the neck', () => {
+    const arm = layerOf(
+      'arm',
+      'arm',
+      [
+        [-35, 220],
+        [-90, 200],
+        [-70, 300],
+      ],
+      12,
+    );
+    const body = layerOf(
+      'body',
+      'torso',
+      [
+        [0, 300],
+        [0, 200],
+      ],
+      40,
+    );
+    near(from([arm, body], 'upper-arm'), [-35, 220], 15);
+    // on top of the body an arm shows no such end
+    expect(from([body, arm], 'upper-arm')[1]).toBeGreaterThan(270);
+  });
+});
+
+describe('a thing in a hand', () => {
+  const strip = (id: string, part: Part, side: RigLayer['side'], a: P, b: P, radius: number): RigLayer => {
+    const points: P[] = [];
+    const [x0, x1] = [Math.min(a[0], b[0]) - radius, Math.max(a[0], b[0]) + radius];
+    const [y0, y1] = [Math.min(a[1], b[1]) - radius, Math.max(a[1], b[1]) + radius];
+    for (let x = x0; x <= x1; x += 2) for (let y = y0; y <= y1; y += 2) points.push([x, y]);
+    return { id, name: id, part, side, points, step: 2 };
+  };
+  const body = [
+    strip('torso', 'torso', '', [0, 200], [0, 300], 30),
+    strip('arm l', 'arm', 'l', [-50, 190], [-50, 290], 10),
+    strip('arm r', 'arm', 'r', [50, 190], [50, 290], 10),
+  ];
+  const options = { legIk: false, armIk: false, faceBones: true };
+
+  it('turns with the arm that has it, about the place it is held at', () => {
+    const plan = planRig([...body, strip('sword', 'held', '', [30, 192], [190, 192], 4)], options);
+    const sword = plan.bones.find((b) => b.name === 'sword')!;
+    expect(sword.parent).toBe('forearm-r');
+    near(sword.from, [50, 192], 8);
+    expect(sword.to[0]).toBeGreaterThan(170);
+    expect(plan.layers.find((l) => l.id === 'sword')!.bones).toEqual([sword.key]);
+  });
+
+  it('is held where the hand is when it is bent', () => {
+    // a bow: a wide arc whose ends are far to the left of the grip
+    const points = Array.from({ length: 121 }, (_, i): P => {
+      const angle = ((i - 60) / 180) * Math.PI;
+      return [50 - 120 + 120 * Math.cos(angle), 192 + 120 * Math.sin(angle)];
+    });
+    const plan = planRig([...body, { id: 'bow', name: 'bow', part: 'held', side: '', points, step: 2 }], options);
+    near(plan.bones.find((b) => b.name === 'bow')!.from, [50, 192], 8);
+  });
+
+  it('goes with the layer it is known to belong to, whatever bone is closer', () => {
+    const quiver = strip('extra-1', 'near', '', [52, 250], [52, 300], 6);
+    const host = (beside?: string) => planRig([...body, { ...quiver, beside }], options).layers.find((l) => l.id === 'extra-1')!.bones;
+    expect(host()).toEqual(['upper-arm-r']);
+    expect(host('torso')).toEqual(['torso']);
+    expect(host('gone')).toEqual(['upper-arm-r']);
+  });
+
+  it('is carried by the body when it is far bigger than the arm, like a backpack a hand touches', () => {
+    const plan = planRig([strip('pack', 'held', '', [40, 200], [120, 320], 40), ...body], options);
+    expect(plan.bones.some((b) => b.name === 'pack')).toBe(false);
+    expect(plan.layers.find((l) => l.id === 'pack')!.bones).toEqual(['torso']);
+  });
+
+  it('is a detail of the body when no hand reaches it', () => {
+    const plan = planRig([...body, strip('sword', 'held', '', [0, 220], [0, 330], 4)], options);
+    expect(plan.bones.some((b) => b.name === 'sword')).toBe(false);
+    expect(plan.layers.find((l) => l.id === 'sword')!.bones).toEqual(['torso']);
   });
 });
 
